@@ -1,5 +1,14 @@
 # LookZoom
 
+## Download the app
+
+- Open the release page on your phone: https://github.com/shocz-dev/lookzoom/releases/tag/v1.0
+- Download `app-debug.apk` and open it. Allow install from unknown apps when Android asks.
+- The release page also has a direct link: https://github.com/shocz-dev/lookzoom/releases/download/v1.0/app-debug.apk
+- Backup link: https://gofile.io/d/IClwZh4L
+
+The APK is a debug build. It is not signed for the Play Store.
+
 LookZoom is an Android camera app. It opens the back camera. One button starts a guide that points where to aim the phone and zooms the camera in and out.
 
 ## What the app does
@@ -42,8 +51,6 @@ The guide uses the phone's accelerometer. It tells you how to aim the camera. It
 ```
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-
-If `gradle/wrapper/gradle-wrapper.jar` is missing, run `gradle wrapper --gradle-version 8.7` once with Gradle 8.7 installed. Then use `./gradlew` again.
 
 ## Project layout
 
