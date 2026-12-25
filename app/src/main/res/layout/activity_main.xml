@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <androidx.camera.view.PreviewView
+        android:id="@+id/previewView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <com.lookzoom.app.GuideOverlayView
+        android:id="@+id/guideOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="28dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp">
+
+        <LinearLayout
+            android:id="@+id/zoomBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_zoom_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <TextView
+                android:id="@+id/preset05"
+                style="@style/ZoomPreset"
+                android:text="@string/zoom_05" />
+
+            <TextView
+                android:id="@+id/preset1"
+                style="@style/ZoomPreset"
+                android:text="@string/zoom_1" />
+
+            <TextView
+                android:id="@+id/preset2"
+                style="@style/ZoomPreset"
+                android:text="@string/zoom_2" />
+
+            <TextView
+                android:id="@+id/preset4"
+                style="@style/ZoomPreset"
+                android:text="@string/zoom_4" />
+
+            <TextView
+                android:id="@+id/preset8"
+                style="@style/ZoomPreset"
+                android:text="@string/zoom_8" />
+
+            <ImageButton
+                android:id="@+id/switchCameraButton"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/switch_camera"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_switch_camera" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/guideButton"
+            android:layout_width="76dp"
+            android:layout_height="76dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_shutter" />
+
+        <TextView
+            android:id="@+id/guideCaption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:shadowColor="#CC000000"
+            android:shadowDy="1"
+            android:shadowRadius="3"
+            android:text="@string/start_guide"
+            android:textColor="@android:color/white"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+</FrameLayout>
