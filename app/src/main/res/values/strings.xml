@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">LookZoom</string>
+    <string name="start_guide">Start guide</string>
+    <string name="stop_guide">Stop guide</string>
+    <string name="allow_camera">Allow camera</string>
+    <string name="camera_error">Could not start the camera.</string>
+    <string name="hint_center">Straight ahead</string>
+    <string name="hint_both">%1$s, %2$s</string>
+    <string name="look_up">Look up</string>
+    <string name="look_down">Look down</string>
+    <string name="tilt_left">Tilt left</string>
+    <string name="tilt_right">Tilt right</string>
+    <string name="zoom_05">.5x</string>
+    <string name="zoom_1">1x</string>
+    <string name="zoom_2">2x</string>
+    <string name="zoom_4">4x</string>
+    <string name="zoom_8">8x</string>
+    <string name="switch_camera">Switch camera</string>
+</resources>
