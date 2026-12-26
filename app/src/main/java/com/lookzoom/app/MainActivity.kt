@@ -34,6 +34,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.DetectedObject
 import com.google.mlkit.vision.objects.ObjectDetection
@@ -45,20 +46,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Shows the camera. The round button starts a guide. The app scans the camera
- * view for a few seconds and picks the best picture it can take. Then it
- * draws one orange rectangle around that picture, with a line from the middle
- * of the screen to where the subject is now. The rectangle stays still, so it
- * is easy to aim. The user moves the phone to bring the subject to the center
- * aim dot and make the line short. Then the camera zooms in. At the top zoom
- * the app takes one picture and stops. The zoom bar sets a fixed zoom and the
- * icon switches cameras.
+ * Shows the camera. The round button starts a guide. The app looks at the
+ * camera view, scans it and picks the best picture it can take. It draws an
+ * orange rectangle around that picture, with a line from the middle of the
+ * screen to the middle of the subject now. The rectangle stays still, so it is
+ * easy to aim. The live dot and line move with the camera. The user moves the
+ * phone to make the line short. When the aim dot reaches the middle of the
+ * live subject, the camera zooms in. At the top zoom the app takes one picture
+ * and stops. The zoom bar sets a fixed zoom and the icon switches cameras.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -69,7 +70,6 @@ class MainActivity : AppCompatActivity() {
     private var imageCapture: ImageCapture? = null
     private var objectDetector: ObjectDetector? = null
     private val analysisExecutor = Executors.newSingleThreadExecutor()
-    private val detectBusy = AtomicBoolean(false)
 
     @Volatile
     private var isGuiding = false
@@ -93,6 +93,10 @@ class MainActivity : AppCompatActivity() {
     private var scanBestRect: RectF? = null
     // Where the found subject is in the newest frame, in overlay pixels.
     private var liveSubject: RectF? = null
+
+    // Small luma pictures of the newest frames. The app compares two frames
+    // to see how far the camera view moved. It is used only on the analysis thread.
+    private var prevLuma: IntArray? = null
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -263,6 +267,7 @@ class MainActivity : AppCompatActivity() {
             lastZoom = 1f
             currentTarget = null
             liveSubject = null
+            prevLuma = null
             scanning = isGuiding
             scanStartAt = SystemClock.uptimeMillis()
             scanBestScore = -1f
@@ -323,12 +328,13 @@ class MainActivity : AppCompatActivity() {
         scanBestScore = -1f
         scanBestRect = null
         liveSubject = null
+        prevLuma = null
         cancelZoomAnimation()
         cancelQueuedCapture()
         cam.cameraControl.setZoomRatio(1f)
         highlightZoom(1f)
         binding.guideOverlay.setActive(true)
-        binding.guideOverlay.setTarget(null, false, getString(R.string.hint_scan))
+        binding.guideOverlay.setTarget(null, false, getString(R.string.hint_find))
         updateButton()
     }
 
@@ -340,6 +346,7 @@ class MainActivity : AppCompatActivity() {
         scanning = false
         scanBestRect = null
         liveSubject = null
+        prevLuma = null
         cancelZoomAnimation()
         cancelQueuedCapture()
         lastZoom = 1f
@@ -400,7 +407,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** The subject left the center dot. Stop the zoom in and go back to 1x. */
+    /** The aim left the rectangle. Stop the zoom in and go back to 1x. */
     private fun resetZoomToStart() {
         val cam = camera ?: return
         cancelZoomAnimation()
@@ -479,36 +486,147 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /** Runs on the analysis thread. Sends one frame at a time to the object finder. */
+    /**
+     * Runs on the analysis thread. It looks at one frame, measures how far the
+     * camera view moved since the last frame, and finds the objects in the
+     * frame. The frame is always closed at the end, so the camera never stops.
+     */
     private fun analyzeFrame(image: ImageProxy) {
-        if (!isGuiding || !detectBusy.compareAndSet(false, true)) {
-            image.close()
-            return
-        }
-        val now = SystemClock.uptimeMillis()
-        if (now - lastDetectAt < DETECT_INTERVAL_MS) {
-            detectBusy.set(false)
-            image.close()
-            return
-        }
-        lastDetectAt = now
-        val media = image.image
-        val detector = objectDetector
-        if (media == null || detector == null) {
-            detectBusy.set(false)
-            image.close()
-            return
-        }
-        val rotation = image.imageInfo.rotationDegrees
-        val uprightW = if (rotation == 90 || rotation == 270) image.height else image.width
-        val uprightH = if (rotation == 90 || rotation == 270) image.width else image.height
-        detector.process(InputImage.fromMediaImage(media, rotation))
-            .addOnSuccessListener { objects -> onObjectsFound(objects, uprightW, uprightH) }
-            .addOnFailureListener { onObjectsFound(emptyList(), uprightW, uprightH) }
-            .addOnCompleteListener {
-                detectBusy.set(false)
-                image.close()
+        try {
+            if (!isGuiding) {
+                prevLuma = null
+                return
             }
+            val now = SystemClock.uptimeMillis()
+            if (now - lastDetectAt < DETECT_INTERVAL_MS) return
+            lastDetectAt = now
+
+            val luma = sampleLuma(image)
+            var shiftUx = 0f
+            var shiftUy = 0f
+            if (luma != null) {
+                val prev = prevLuma
+                if (prev != null) {
+                    val shift = findShift(prev, luma)
+                    if (shift[0] != 0 || shift[1] != 0) {
+                        // Grid cells to frame pixels, then to upright pixels.
+                        val bx = shift[0] * (image.width.toFloat() / LUMA_W)
+                        val by = shift[1] * (image.height.toFloat() / LUMA_H)
+                        when (image.imageInfo.rotationDegrees) {
+                            90 -> {
+                                shiftUx = -by
+                                shiftUy = bx
+                            }
+                            180 -> {
+                                shiftUx = -bx
+                                shiftUy = -by
+                            }
+                            270 -> {
+                                shiftUx = by
+                                shiftUy = -bx
+                            }
+                            else -> {
+                                shiftUx = bx
+                                shiftUy = by
+                            }
+                        }
+                    }
+                }
+                prevLuma = luma
+            } else {
+                prevLuma = null
+            }
+
+            val rotation = image.imageInfo.rotationDegrees
+            val uprightW = if (rotation == 90 || rotation == 270) image.height else image.width
+            val uprightH = if (rotation == 90 || rotation == 270) image.width else image.height
+            val media = image.image
+            val detector = objectDetector
+            val objects: List<DetectedObject> = if (media != null && detector != null) {
+                try {
+                    Tasks.await(
+                        detector.process(InputImage.fromMediaImage(media, rotation)),
+                        DETECT_TIMEOUT_MS,
+                        TimeUnit.MILLISECONDS,
+                    )
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            runOnUiThread { onObjectsFound(objects, uprightW, uprightH, shiftUx, shiftUy) }
+        } finally {
+            image.close()
+        }
+    }
+
+    /** Makes a small luma picture of the frame (about 64 x 36 values). */
+    private fun sampleLuma(image: ImageProxy): IntArray? {
+        val plane = image.planes.getOrNull(0) ?: return null
+        val buf = plane.buffer
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0) return null
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val limit = buf.limit()
+        val out = IntArray(LUMA_W * LUMA_H)
+        for (gy in 0 until LUMA_H) {
+            val sy = ((gy * 2 + 1) * h) / (LUMA_H * 2)
+            val row = sy * rowStride
+            for (gx in 0 until LUMA_W) {
+                val sx = ((gx * 2 + 1) * w) / (LUMA_W * 2)
+                val idx = row + sx * pixelStride
+                out[gy * LUMA_W + gx] = if (idx < limit) buf.get(idx).toInt() and 0xFF else 0
+            }
+        }
+        return out
+    }
+
+    /**
+     * Finds how far the contents of [cur] moved compared with [prev], in
+     * luma grid cells. Returns 0,0 when the view did not move in a clear way.
+     */
+    private fun findShift(prev: IntArray, cur: IntArray): IntArray {
+        val zeroCost = shiftCost(prev, cur, 0, 0)
+        var bestDx = 0
+        var bestDy = 0
+        var bestCost = zeroCost
+        for (dy in -LUMA_SEARCH..LUMA_SEARCH) {
+            for (dx in -LUMA_SEARCH..LUMA_SEARCH) {
+                if (dx == 0 && dy == 0) continue
+                val cost = shiftCost(prev, cur, dx, dy)
+                if (cost < bestCost) {
+                    bestCost = cost
+                    bestDx = dx
+                    bestDy = dy
+                }
+            }
+        }
+        // Only a clear move counts. A flat or noisy frame keeps the old place.
+        if (bestCost * 10 > zeroCost * 9) return intArrayOf(0, 0)
+        return intArrayOf(bestDx, bestDy)
+    }
+
+    /** Average luma difference when [cur] is moved by dx,dy against [prev]. */
+    private fun shiftCost(prev: IntArray, cur: IntArray, dx: Int, dy: Int): Long {
+        val x0 = maxOf(0, dx)
+        val x1 = minOf(LUMA_W, LUMA_W + dx)
+        val y0 = maxOf(0, dy)
+        val y1 = minOf(LUMA_H, LUMA_H + dy)
+        if (x0 >= x1 || y0 >= y1) return Long.MAX_VALUE
+        var sum = 0L
+        var count = 0L
+        for (y in y0 until y1) {
+            val curRow = y * LUMA_W
+            val prevRow = (y - dy) * LUMA_W - dx
+            for (x in x0 until x1) {
+                sum += abs(cur[curRow + x] - prev[prevRow + x])
+                count++
+            }
+        }
+        return sum * 1000 / count
     }
 
     /**
@@ -518,11 +636,19 @@ class MainActivity : AppCompatActivity() {
      *
      * At first the app scans for a few seconds and keeps the best picture it
      * sees. Then it locks that picture and shows one rectangle. The rectangle
-     * never moves. When a frame comes in after the lock, the app finds the same
-     * subject again and follows it. The line shows where that subject is now.
-     * When the subject reaches the center aim dot, the app zooms in and shoots.
+     * never moves. After the lock, the live subject moves with the camera: the
+     * app moves it by the shift between frames and then, when it finds the
+     * subject near that place, it puts the subject on the found object. The
+     * line goes from the center dot to the live subject. When the live subject
+     * reaches the center dot, the app zooms in and shoots.
      */
-    private fun onObjectsFound(objects: List<DetectedObject>, imageW: Int, imageH: Int) {
+    private fun onObjectsFound(
+        objects: List<DetectedObject>,
+        imageW: Int,
+        imageH: Int,
+        shiftX: Float,
+        shiftY: Float,
+    ) {
         if (!isGuiding) return
         val view = binding.guideOverlay
         val vw = view.width.toFloat()
@@ -585,26 +711,29 @@ class MainActivity : AppCompatActivity() {
             updateGuide()
             return
         }
-        // The rectangle stays still. Find the subject it was locked on in the
-        // new frame, near where it was in the last frame.
-        val prev = liveSubject
-        val prevX = prev?.centerX() ?: target.centerX()
-        val prevY = prev?.centerY() ?: target.centerY()
-        val maxJump = maxOf(vw, vh) * 0.35f
+        // The rectangle stays still. The live subject moves with the camera.
+        // First move it by the shift between the two frames.
+        val prev = liveSubject ?: target
+        val viewShiftX = shiftX * scale
+        val viewShiftY = shiftY * scale
+        val predCx = (prev.centerX() + viewShiftX).coerceIn(0f, vw)
+        val predCy = (prev.centerY() + viewShiftY).coerceIn(0f, vh)
+        // Then use a found object if it sits near the moved place.
         var pick: RectF? = null
         var pickDist = Float.MAX_VALUE
         for (rect in candidates) {
-            val d = hypot(rect.centerX() - prevX, rect.centerY() - prevY)
+            val d = hypot(rect.centerX() - predCx, rect.centerY() - predCy)
             if (d < pickDist) {
                 pickDist = d
                 pick = rect
             }
         }
-        liveSubject = if (pick != null && pickDist <= maxJump) {
+        val snapDist = maxOf(minOf(vw, vh) * 0.18f, prev.width() * 0.5f)
+        liveSubject = if (pick != null && pickDist <= snapDist) {
             pick
         } else {
-            // Find the subject again: take the one nearest to the center.
-            candidates.minByOrNull { hypot(it.centerX() - vw / 2f, it.centerY() - vh / 2f) }
+            // No object near the moved place. Keep the subject at the moved place.
+            RectF(prev).apply { offsetTo(predCx - width() / 2f, predCy - height() / 2f) }
         }
         updateGuide()
     }
@@ -636,7 +765,7 @@ class MainActivity : AppCompatActivity() {
         val live = liveSubject
         val aimX = live?.centerX() ?: target.centerX()
         val aimY = live?.centerY() ?: target.centerY()
-        // Move the phone until the subject comes close to the center aim dot.
+        // Move the phone until the live subject comes close to the center aim dot.
         val tolerance = if (live != null) {
             maxOf(10f * resources.displayMetrics.density, min(live.width(), live.height()) * 0.12f)
         } else {
@@ -679,9 +808,15 @@ class MainActivity : AppCompatActivity() {
         private const val ZOOM_MS = 2500L
         private const val ZOOM_RESET_MS = 300L
         private const val DETECT_INTERVAL_MS = 250L
+        private const val DETECT_TIMEOUT_MS = 1500L
         private const val GUIDE_SCAN_MS = 2500L
         private const val MIN_CONFIDENCE = 0.3f
         private const val DETECT_MIN_SIDE_DP = 40f
+        // Size of the small luma picture used to see how far the view moved.
+        private const val LUMA_W = 64
+        private const val LUMA_H = 36
+        // How many luma cells one frame may move, each way.
+        private const val LUMA_SEARCH = 8
         private val SCENE_WORDS = listOf(
             "place", "landscape", "nature", "plant", "tree", "flower", "sky", "mountain",
             "water", "beach", "sea", "lake", "forest", "building", "outdoor", "park",
