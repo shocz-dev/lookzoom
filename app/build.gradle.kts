@@ -11,8 +11,13 @@ android {
         applicationId = "com.lookzoom.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+
+        ndk {
+            // Real phones use ARM. Leave out the large x86 libraries to keep the download small.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -50,4 +55,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
+
+    // On-device object finder. The model is inside the app, so it works offline.
+    implementation("com.google.mlkit:object-detection:17.0.2")
 }

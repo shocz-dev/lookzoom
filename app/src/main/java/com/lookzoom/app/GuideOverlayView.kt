@@ -15,13 +15,13 @@ import kotlin.math.hypot
 /**
  * Draws the aiming guide on top of the camera preview.
  *
- * An orange rectangle sits in the center of the screen. It is the target.
- * The orange dot shows where the phone points now. A dashed line leads from
- * the dot to the rectangle. Move the phone until the dot is inside the
- * rectangle. Then the rectangle gets a soft orange fill.
+ * The orange rectangle is the best object the app found in the camera view.
+ * The dot at the center of the screen shows where the camera points now.
+ * A dashed line leads from the dot to the rectangle. Turn or tilt the phone
+ * until the dot is inside the rectangle. Then the rectangle gets a soft
+ * orange fill.
  *
- * [directionX] and [directionY] are the dot offset in screen coordinates
- * (x to the right, y down), each in -1..1.
+ * The rectangle uses the same pixel coordinates as this view.
  */
 class GuideOverlayView @JvmOverloads constructor(
     context: Context,
@@ -29,10 +29,9 @@ class GuideOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : View(context, attrs, defStyleAttr) {
 
-    private var dirX = 0f
-    private var dirY = 0f
+    private var target: RectF? = null
     private var hint = ""
-    private var aligned = true
+    private var aligned = false
     private var active = false
 
     private val density = resources.displayMetrics.density
@@ -59,7 +58,6 @@ class GuideOverlayView @JvmOverloads constructor(
         color = GUIDE_ORANGE
         setShadowLayer(6f * density, 0f, 2f * density, 0xCC000000.toInt())
     }
-    private val rect = RectF()
 
     /** Turns the guide (rectangle, dot, line, hint) on or off. The grid stays. */
     fun setActive(isActive: Boolean) {
@@ -68,15 +66,22 @@ class GuideOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun update(directionX: Float, directionY: Float, hintText: String, isAligned: Boolean) {
-        if (directionX == dirX && directionY == dirY && hintText == hint && isAligned == aligned) {
-            return
-        }
-        dirX = directionX
-        dirY = directionY
+    /**
+     * Shows the target rectangle and a hint. [rect] is in pixels of this view.
+     * Pass null when the app found no object yet.
+     */
+    fun setTarget(rect: RectF?, hintText: String, isAligned: Boolean) {
+        if (sameRect(rect, target) && hintText == hint && isAligned == aligned) return
+        target = rect?.let { RectF(it) }
         hint = hintText
         aligned = isAligned
         invalidate()
+    }
+
+    private fun sameRect(a: RectF?, b: RectF?): Boolean {
+        if (a == null || b == null) return a == null && b == null
+        return abs(a.left - b.left) < 0.5f && abs(a.top - b.top) < 0.5f &&
+            abs(a.right - b.right) < 0.5f && abs(a.bottom - b.bottom) < 0.5f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -95,81 +100,64 @@ class GuideOverlayView @JvmOverloads constructor(
 
         val cx = width / 2f
         val cy = height / 2f
-        val base = minOf(width, height).toFloat()
-        val guideRadius = base * GUIDE_RADIUS_FRAC
-        val rectHalfW = base * RECT_HALF_W_FRAC
-        val rectHalfH = base * RECT_HALF_H_FRAC
-        val rectCorner = 16f * density
-        val markerRadius = 10f * density
-        val markerX = cx + dirX * guideRadius
-        val markerY = cy + dirY * guideRadius
+        val d = density
+        val markerRadius = 10f * d
+        val t = target
 
-        // Dashed line from the dot to the nearest edge of the rectangle.
-        val dx = cx - markerX
-        val dy = cy - markerY
-        val tx = if (abs(dx) > 0.001f) rectHalfW / abs(dx) else Float.MAX_VALUE
-        val ty = if (abs(dy) > 0.001f) rectHalfH / abs(dy) else Float.MAX_VALUE
-        val tEdge = minOf(tx, ty)
-        if (tEdge < 1f) {
+        if (t != null) {
+            val corner = 14f * d
+            fillPaint.color = if (aligned) 0x3DFF8A00 else 0x14FF8A00
+            canvas.drawRoundRect(t, corner, corner, fillPaint)
+            strokePaint.pathEffect = null
+            strokePaint.strokeWidth = 5f * d
+            canvas.drawRoundRect(t, corner, corner, strokePaint)
+
+            // Dashed line from the aim dot to the nearest point of the rectangle.
+            val nearestX = cx.coerceIn(t.left, t.right)
+            val nearestY = cy.coerceIn(t.top, t.bottom)
+            val dx = nearestX - cx
+            val dy = nearestY - cy
             val dist = hypot(dx, dy)
-            val startGap = markerRadius + 8f * density
-            val endGap = 8f * density
-            val lineLen = tEdge * dist
-            if (dist > 0.001f && lineLen > startGap + endGap + 6f * density) {
+            val startGap = markerRadius + 8f * d
+            val endGap = 8f * d
+            if (dist > startGap + endGap + 6f * d) {
                 val ux = dx / dist
                 val uy = dy / dist
-                strokePaint.strokeWidth = 4f * density
-                strokePaint.pathEffect = DashPathEffect(floatArrayOf(9f * density, 8f * density), 0f)
+                strokePaint.strokeWidth = 4f * d
+                strokePaint.pathEffect = DashPathEffect(floatArrayOf(9f * d, 8f * d), 0f)
                 canvas.drawLine(
-                    markerX + ux * startGap,
-                    markerY + uy * startGap,
-                    markerX + ux * (lineLen - endGap),
-                    markerY + uy * (lineLen - endGap),
+                    cx + ux * startGap,
+                    cy + uy * startGap,
+                    nearestX - ux * endGap,
+                    nearestY - uy * endGap,
                     strokePaint,
                 )
                 strokePaint.pathEffect = null
             }
+
+            // Hint text above the rectangle, or below when there is no room above.
+            if (hint.isNotEmpty()) {
+                val above = t.top - 24f * d
+                val y = if (above > 40f * d) {
+                    above
+                } else {
+                    (t.bottom + 44f * d).coerceAtMost(height - 16f * d)
+                }
+                canvas.drawText(hint, cx, y, textPaint)
+            }
+        } else if (hint.isNotEmpty()) {
+            canvas.drawText(hint, cx, cy + 64f * d, textPaint)
         }
 
-        // Orange target rectangle in the center.
-        rect.set(cx - rectHalfW, cy - rectHalfH, cx + rectHalfW, cy + rectHalfH)
-        fillPaint.color = if (aligned) 0x3DFF8A00 else 0x14FF8A00
-        canvas.drawRoundRect(rect, rectCorner, rectCorner, fillPaint)
-        strokePaint.strokeWidth = 5f * density
-        canvas.drawRoundRect(rect, rectCorner, rectCorner, strokePaint)
-
-        // Small orange crosshair at the exact center of the rectangle.
-        val crossArm = 12f * density
-        strokePaint.strokeWidth = 4f * density
-        canvas.drawLine(cx - crossArm, cy, cx + crossArm, cy, strokePaint)
-        canvas.drawLine(cx, cy - crossArm, cx, cy + crossArm, strokePaint)
-
-        // Orange dot that shows where the phone points now.
+        // Aim dot at the center of the screen.
         fillPaint.color = Color.WHITE
-        canvas.drawCircle(markerX, markerY, markerRadius, fillPaint)
-        strokePaint.strokeWidth = 3f * density
-        canvas.drawCircle(markerX, markerY, markerRadius, strokePaint)
-
-        // Hint text above the rectangle.
-        if (hint.isNotEmpty()) {
-            canvas.drawText(hint, cx, cy - rectHalfH - 24f * density, textPaint)
-        }
+        canvas.drawCircle(cx, cy, markerRadius, fillPaint)
+        strokePaint.pathEffect = null
+        strokePaint.strokeWidth = 3f * d
+        canvas.drawCircle(cx, cy, markerRadius, strokePaint)
     }
 
     companion object {
         private val GUIDE_ORANGE = Color.parseColor("#FF8A00")
-
-        /** Radius of the dot path, as a part of the shorter screen side. */
-        const val GUIDE_RADIUS_FRAC = 0.36f
-
-        /** Half width of the target rectangle, as a part of the shorter screen side. */
-        const val RECT_HALF_W_FRAC = 0.30f
-
-        /** Half height of the target rectangle, as a part of the shorter screen side. */
-        const val RECT_HALF_H_FRAC = 0.20f
-
-        /** Dot offset limits at which the dot is inside the target rectangle. */
-        val ALIGN_X = RECT_HALF_W_FRAC / GUIDE_RADIUS_FRAC
-        val ALIGN_Y = RECT_HALF_H_FRAC / GUIDE_RADIUS_FRAC
     }
 }
