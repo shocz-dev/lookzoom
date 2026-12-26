@@ -6,6 +6,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.PointF
 import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
@@ -50,14 +51,14 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Shows the camera. The round button starts a guide. The app looks at the
- * camera view, scans it and picks the best picture it can take. It draws an
- * orange rectangle around that picture, with a line from the middle of the
- * screen to the middle of the rectangle. The rectangle stays still, so it is
- * easy to aim. The user moves the phone to make the line short. When the aim
- * dot reaches the middle of the rectangle, the camera zooms in. At the top
- * zoom the app takes one picture and stops. The zoom bar sets a fixed zoom
- * and the icon switches cameras.
+ * Shows the camera. The round button starts a guide. The app scans the camera
+ * view for a few seconds and picks the best picture it can take. Then it
+ * draws one orange rectangle around that picture, with a line from the middle
+ * of the screen to where the subject is now. The rectangle stays still, so it
+ * is easy to aim. The user moves the phone to bring the subject to the center
+ * aim dot and make the line short. Then the camera zooms in. At the top zoom
+ * the app takes one picture and stops. The zoom bar sets a fixed zoom and the
+ * icon switches cameras.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -84,6 +85,14 @@ class MainActivity : AppCompatActivity() {
     // Best object found in the camera view, in overlay pixels. It is locked
     // for the whole guide, so the rectangle stays still on the screen.
     private var currentTarget: RectF? = null
+    // While true, the app scans the view and keeps the best picture. No
+    // rectangle is shown until the scan time is over and the best is locked.
+    private var scanning = false
+    private var scanStartAt = 0L
+    private var scanBestScore = -1f
+    private var scanBestRect: RectF? = null
+    // Where the found subject is in the newest frame, in overlay pixels.
+    private var liveSubject: RectF? = null
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -253,6 +262,11 @@ class MainActivity : AppCompatActivity() {
             phase = Phase.IDLE
             lastZoom = 1f
             currentTarget = null
+            liveSubject = null
+            scanning = isGuiding
+            scanStartAt = SystemClock.uptimeMillis()
+            scanBestScore = -1f
+            scanBestRect = null
             if (cam != null && isGuiding) {
                 cam.cameraControl.setZoomRatio(1f)
                 highlightZoom(1f)
@@ -304,12 +318,17 @@ class MainActivity : AppCompatActivity() {
         phase = Phase.IDLE
         lastZoom = 1f
         currentTarget = null
+        scanning = true
+        scanStartAt = SystemClock.uptimeMillis()
+        scanBestScore = -1f
+        scanBestRect = null
+        liveSubject = null
         cancelZoomAnimation()
         cancelQueuedCapture()
         cam.cameraControl.setZoomRatio(1f)
         highlightZoom(1f)
         binding.guideOverlay.setActive(true)
-        binding.guideOverlay.setTarget(null, false, getString(R.string.hint_find))
+        binding.guideOverlay.setTarget(null, false, getString(R.string.hint_scan))
         updateButton()
     }
 
@@ -318,6 +337,9 @@ class MainActivity : AppCompatActivity() {
         isGuiding = false
         phase = Phase.IDLE
         currentTarget = null
+        scanning = false
+        scanBestRect = null
+        liveSubject = null
         cancelZoomAnimation()
         cancelQueuedCapture()
         lastZoom = 1f
@@ -378,7 +400,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** The aim left the rectangle. Stop the zoom in and go back to 1x. */
+    /** The subject left the center dot. Stop the zoom in and go back to 1x. */
     private fun resetZoomToStart() {
         val cam = camera ?: return
         cancelZoomAnimation()
@@ -492,8 +514,13 @@ class MainActivity : AppCompatActivity() {
     /**
      * Picks the best picture in the camera view. A good picture has a clear
      * subject, a good size, sits inside the screen with some room around it,
-     * and often shows a place, plant or other scene. The result is shown on
-     * the overlay and starts the zoom when the aim reaches the rectangle middle.
+     * and often shows a place, plant or other scene.
+     *
+     * At first the app scans for a few seconds and keeps the best picture it
+     * sees. Then it locks that picture and shows one rectangle. The rectangle
+     * never moves. When a frame comes in after the lock, the app finds the same
+     * subject again and follows it. The line shows where that subject is now.
+     * When the subject reaches the center aim dot, the app zooms in and shoots.
      */
     private fun onObjectsFound(objects: List<DetectedObject>, imageW: Int, imageH: Int) {
         if (!isGuiding) return
@@ -505,12 +532,9 @@ class MainActivity : AppCompatActivity() {
         val scale = maxOf(vw / imageW, vh / imageH)
         val offX = (vw - imageW * scale) / 2f
         val offY = (vh - imageH * scale) / 2f
-        // The rectangle is locked once it is shown. Do not move or change it.
-        if (currentTarget != null) {
-            updateGuide()
-            return
-        }
         val minSide = DETECT_MIN_SIDE_DP * resources.displayMetrics.density
+
+        val candidates = ArrayList<RectF>()
         var bestScore = -1f
         var bestRect: RectF? = null
         for (obj in objects) {
@@ -524,6 +548,7 @@ class MainActivity : AppCompatActivity() {
                 (box.bottom * scale + offY).coerceIn(0f, vh),
             )
             if (rect.width() < minSide || rect.height() < minSide) continue
+            candidates.add(rect)
             val areaScore = ((rect.width() * rect.height()) / (vw * vh) * 3f).coerceIn(0f, 1f)
             val dx = (rect.centerX() - vw / 2f) / (vw / 2f)
             val dy = (rect.centerY() - vh / 2f) / (vh / 2f)
@@ -539,8 +564,47 @@ class MainActivity : AppCompatActivity() {
                 bestRect = rect
             }
         }
-        if (bestRect != null) {
-            currentTarget = bestRect
+
+        if (scanning) {
+            // Keep the best picture seen during the scan time. Show no rectangle yet.
+            if (bestRect != null && bestScore > scanBestScore) {
+                scanBestScore = bestScore
+                scanBestRect = RectF(bestRect)
+            }
+            if (SystemClock.uptimeMillis() - scanStartAt >= GUIDE_SCAN_MS && scanBestRect != null) {
+                scanning = false
+                currentTarget = scanBestRect
+                liveSubject = scanBestRect?.let { RectF(it) }
+            }
+            updateGuide()
+            return
+        }
+
+        val target = currentTarget
+        if (target == null) {
+            updateGuide()
+            return
+        }
+        // The rectangle stays still. Find the subject it was locked on in the
+        // new frame, near where it was in the last frame.
+        val prev = liveSubject
+        val prevX = prev?.centerX() ?: target.centerX()
+        val prevY = prev?.centerY() ?: target.centerY()
+        val maxJump = maxOf(vw, vh) * 0.35f
+        var pick: RectF? = null
+        var pickDist = Float.MAX_VALUE
+        for (rect in candidates) {
+            val d = hypot(rect.centerX() - prevX, rect.centerY() - prevY)
+            if (d < pickDist) {
+                pickDist = d
+                pick = rect
+            }
+        }
+        liveSubject = if (pick != null && pickDist <= maxJump) {
+            pick
+        } else {
+            // Find the subject again: take the one nearest to the center.
+            candidates.minByOrNull { hypot(it.centerX() - vw / 2f, it.centerY() - vh / 2f) }
         }
         updateGuide()
     }
@@ -562,16 +626,24 @@ class MainActivity : AppCompatActivity() {
         val view = binding.guideOverlay
         val target = currentTarget
         if (target == null) {
-            view.setTarget(null, false, getString(R.string.hint_find))
+            val hint = if (scanning) R.string.hint_scan else R.string.hint_find
+            view.setTarget(null, false, getString(hint))
             if (phase != Phase.IDLE) resetZoomToStart()
             return
         }
         val cx = view.width / 2f
         val cy = view.height / 2f
-        // The aim must come close to the middle of the rectangle, so the line is short.
-        val tolerance = maxOf(10f * resources.displayMetrics.density, min(target.width(), target.height()) * 0.12f)
-        val aligned = hypot(target.centerX() - cx, target.centerY() - cy) <= tolerance
-        view.setTarget(target, aligned)
+        val live = liveSubject
+        val aimX = live?.centerX() ?: target.centerX()
+        val aimY = live?.centerY() ?: target.centerY()
+        // Move the phone until the subject comes close to the center aim dot.
+        val tolerance = if (live != null) {
+            maxOf(10f * resources.displayMetrics.density, min(live.width(), live.height()) * 0.12f)
+        } else {
+            10f * resources.displayMetrics.density
+        }
+        val aligned = live != null && hypot(aimX - cx, aimY - cy) <= tolerance
+        view.setTarget(target, aligned, "", PointF(aimX, aimY))
 
         when (phase) {
             Phase.IDLE -> if (aligned) startZoomIn()
@@ -607,6 +679,7 @@ class MainActivity : AppCompatActivity() {
         private const val ZOOM_MS = 2500L
         private const val ZOOM_RESET_MS = 300L
         private const val DETECT_INTERVAL_MS = 250L
+        private const val GUIDE_SCAN_MS = 2500L
         private const val MIN_CONFIDENCE = 0.3f
         private const val DETECT_MIN_SIDE_DP = 40f
         private val SCENE_WORDS = listOf(
