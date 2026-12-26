@@ -53,10 +53,11 @@ import kotlin.math.min
  * Shows the camera. The round button starts a guide. The app looks at the
  * camera view, scans it and picks the best picture it can take. It draws an
  * orange rectangle around that picture, with a line from the middle of the
- * screen to the middle of the rectangle. The user moves the phone to make
- * the line short. When the aim dot reaches the middle of the rectangle, the
- * camera zooms in. At the top zoom the app takes one picture and stops.
- * The zoom bar sets a fixed zoom and the icon switches cameras.
+ * screen to the middle of the rectangle. The rectangle stays still, so it is
+ * easy to aim. The user moves the phone to make the line short. When the aim
+ * dot reaches the middle of the rectangle, the camera zooms in. At the top
+ * zoom the app takes one picture and stops. The zoom bar sets a fixed zoom
+ * and the icon switches cameras.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -80,9 +81,9 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var queueCapture: Runnable? = null
 
-    // Best object found in the camera view, in overlay pixels.
+    // Best object found in the camera view, in overlay pixels. It is locked
+    // for the whole guide, so the rectangle stays still on the screen.
     private var currentTarget: RectF? = null
-    private var targetSeenAt = 0L
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -252,7 +253,6 @@ class MainActivity : AppCompatActivity() {
             phase = Phase.IDLE
             lastZoom = 1f
             currentTarget = null
-            targetSeenAt = 0L
             if (cam != null && isGuiding) {
                 cam.cameraControl.setZoomRatio(1f)
                 highlightZoom(1f)
@@ -304,7 +304,6 @@ class MainActivity : AppCompatActivity() {
         phase = Phase.IDLE
         lastZoom = 1f
         currentTarget = null
-        targetSeenAt = 0L
         cancelZoomAnimation()
         cancelQueuedCapture()
         cam.cameraControl.setZoomRatio(1f)
@@ -319,7 +318,6 @@ class MainActivity : AppCompatActivity() {
         isGuiding = false
         phase = Phase.IDLE
         currentTarget = null
-        targetSeenAt = 0L
         cancelZoomAnimation()
         cancelQueuedCapture()
         lastZoom = 1f
@@ -507,8 +505,12 @@ class MainActivity : AppCompatActivity() {
         val scale = maxOf(vw / imageW, vh / imageH)
         val offX = (vw - imageW * scale) / 2f
         val offY = (vh - imageH * scale) / 2f
+        // The rectangle is locked once it is shown. Do not move or change it.
+        if (currentTarget != null) {
+            updateGuide()
+            return
+        }
         val minSide = DETECT_MIN_SIDE_DP * resources.displayMetrics.density
-        val prev = currentTarget
         var bestScore = -1f
         var bestRect: RectF? = null
         for (obj in objects) {
@@ -529,22 +531,16 @@ class MainActivity : AppCompatActivity() {
             // Prefer a picture with some room around it, not cut by the screen edge.
             val room = minOf(rect.left, rect.top, vw - rect.right, vh - rect.bottom).coerceAtLeast(0f)
             val insideScore = (room / (minOf(vw, vh) * 0.08f)).coerceIn(0f, 1f)
-            var score = confidence *
+            val score = confidence *
                 (0.30f + 0.35f * areaScore + 0.20f * centerScore + 0.15f * insideScore) *
                 sceneBoost(obj.labels)
-            // Stay on the object we already follow so the guide does not jump around.
-            if (prev != null && overlap(rect, prev) > TRACK_OVERLAP) score *= 1.3f
             if (score > bestScore) {
                 bestScore = score
                 bestRect = rect
             }
         }
-        val now = SystemClock.uptimeMillis()
         if (bestRect != null) {
             currentTarget = bestRect
-            targetSeenAt = now
-        } else if (currentTarget != null && now - targetSeenAt > TARGET_LOST_MS) {
-            currentTarget = null
         }
         updateGuide()
     }
@@ -558,20 +554,6 @@ class MainActivity : AppCompatActivity() {
             if (SCENE_WORDS.any { text.contains(it) }) boost = maxOf(boost, 1.25f)
         }
         return boost
-    }
-
-    /** Share of the smaller rectangle inside the larger one. */
-    private fun overlap(a: RectF, b: RectF): Float {
-        val left = maxOf(a.left, b.left)
-        val top = maxOf(a.top, b.top)
-        val right = minOf(a.right, b.right)
-        val bottom = minOf(a.bottom, b.bottom)
-        val w = right - left
-        val h = bottom - top
-        if (w <= 0f || h <= 0f) return 0f
-        val inter = w * h
-        val smaller = min(a.width() * a.height(), b.width() * b.height())
-        return if (smaller <= 0f) 0f else inter / smaller
     }
 
     /** Draws the target and the guide line. Starts the zoom when the line is short. */
@@ -627,8 +609,6 @@ class MainActivity : AppCompatActivity() {
         private const val DETECT_INTERVAL_MS = 250L
         private const val MIN_CONFIDENCE = 0.3f
         private const val DETECT_MIN_SIDE_DP = 40f
-        private const val TRACK_OVERLAP = 0.5f
-        private const val TARGET_LOST_MS = 700L
         private val SCENE_WORDS = listOf(
             "place", "landscape", "nature", "plant", "tree", "flower", "sky", "mountain",
             "water", "beach", "sea", "lake", "forest", "building", "outdoor", "park",
