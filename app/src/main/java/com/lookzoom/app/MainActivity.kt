@@ -6,15 +6,13 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.ContentValues
 import android.content.pm.PackageManager
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
 import android.view.Surface
@@ -25,35 +23,52 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.objects.DetectedObject
+import com.google.mlkit.vision.objects.ObjectDetection
+import com.google.mlkit.vision.objects.ObjectDetector
+import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.lookzoom.app.databinding.ActivityMainBinding
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Shows the camera. The round button starts a guide with an orange rectangle
- * in the center. Move the phone until the dot is inside the rectangle. Then
- * the camera zooms in. At the top zoom the app takes one picture and stops.
+ * Shows the camera. The round button starts a guide. The app looks at the
+ * camera view and finds the best object to photograph. It draws an orange
+ * rectangle around that object and tells the user which way to turn or tilt
+ * the phone. When the aim dot is inside the rectangle, the camera zooms in.
+ * At the top zoom the app takes one picture and stops.
  * The zoom bar sets a fixed zoom and the icon switches cameras.
  */
-class MainActivity : AppCompatActivity(), SensorEventListener {
+class MainActivity : AppCompatActivity() {
 
     private enum class Phase { IDLE, ZOOMING, CAPTURING }
 
     private lateinit var binding: ActivityMainBinding
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
+    private var objectDetector: ObjectDetector? = null
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val detectBusy = AtomicBoolean(false)
+
+    @Volatile
     private var isGuiding = false
     private var phase = Phase.IDLE
     private var lensFacing = CameraSelector.LENS_FACING_BACK
@@ -64,10 +79,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
     private var queueCapture: Runnable? = null
 
-    private val sensorManager by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
-    private val accelerometer: Sensor? by lazy { sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }
-    private val gravity = FloatArray(3)
-    private var hasGravity = false
+    // Best object found in the camera view, in overlay pixels.
+    private var currentTarget: RectF? = null
+    private var targetSeenAt = 0L
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -96,6 +110,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.guideButton.setOnClickListener { onGuideButtonClick() }
         binding.switchCameraButton.setOnClickListener { onSwitchCameraClick() }
         binding.guideOverlay.setActive(false)
+
+        objectDetector = ObjectDetection.getClient(
+            ObjectDetectorOptions.Builder()
+                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+                .enableMultipleObjects()
+                .enableClassification()
+                .build(),
+        )
 
         if (hasCameraPermission()) {
             startCamera()
@@ -175,6 +197,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     .setResolutionSelector(photoSelector)
                     .setTargetRotation(binding.previewView.display?.rotation ?: Surface.ROTATION_0)
                     .build()
+                // Small 16:9 frames for the object finder. Only the newest frame is kept.
+                val analysisSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(640, 360),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        ),
+                    )
+                    .build()
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(analysisSelector)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { it.setAnalyzer(analysisExecutor) { image -> analyzeFrame(image) } }
                 provider.unbindAll()
                 val wanted = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                     CameraSelector.DEFAULT_BACK_CAMERA
@@ -186,18 +223,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } else {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
-                try {
-                    camera = provider.bindToLifecycle(this, wanted, preview, photo)
-                    imageCapture = photo
+                camera = try {
+                    provider.bindToLifecycle(this, wanted, preview, photo, analysis)
                 } catch (e: Exception) {
-                    lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                        CameraSelector.LENS_FACING_FRONT
-                    } else {
-                        CameraSelector.LENS_FACING_BACK
+                    // Some cameras cannot run the frame analysis. Try again without it.
+                    try {
+                        provider.bindToLifecycle(this, wanted, preview, photo)
+                    } catch (e2: Exception) {
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                            CameraSelector.LENS_FACING_FRONT
+                        } else {
+                            CameraSelector.LENS_FACING_BACK
+                        }
+                        provider.bindToLifecycle(this, other, preview, photo)
                     }
-                    camera = provider.bindToLifecycle(this, other, preview, photo)
-                    imageCapture = photo
                 }
+                imageCapture = photo
             } catch (e: Exception) {
                 camera = null
                 imageCapture = null
@@ -209,8 +250,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             cancelQueuedCapture()
             phase = Phase.IDLE
             lastZoom = 1f
+            currentTarget = null
+            targetSeenAt = 0L
             if (cam != null && isGuiding) {
-                hasGravity = false
                 cam.cameraControl.setZoomRatio(1f)
                 highlightZoom(1f)
             } else {
@@ -259,17 +301,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val cam = camera ?: return
         isGuiding = true
         phase = Phase.IDLE
-        hasGravity = false
         lastZoom = 1f
+        currentTarget = null
+        targetSeenAt = 0L
         cancelZoomAnimation()
         cancelQueuedCapture()
         cam.cameraControl.setZoomRatio(1f)
         highlightZoom(1f)
         binding.guideOverlay.setActive(true)
-        binding.guideOverlay.update(0f, 0f, getString(R.string.hint_look), false)
-        accelerometer?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-        }
+        binding.guideOverlay.setTarget(null, getString(R.string.hint_find), false)
         updateButton()
     }
 
@@ -277,7 +317,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun endGuide() {
         isGuiding = false
         phase = Phase.IDLE
-        sensorManager.unregisterListener(this)
+        currentTarget = null
+        targetSeenAt = 0L
         cancelZoomAnimation()
         cancelQueuedCapture()
         lastZoom = 1f
@@ -338,10 +379,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /** The dot left the rectangle. Stop the zoom in and go back to 1x. */
+    /** The aim left the rectangle. Stop the zoom in and go back to 1x. */
     private fun resetZoomToStart() {
         val cam = camera ?: return
         cancelZoomAnimation()
+        cancelQueuedCapture()
         phase = Phase.IDLE
         val current = cam.cameraInfo.zoomState.value?.zoomRatio ?: 1f
         if (current <= 1.01f) {
@@ -416,6 +458,151 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
     }
 
+    /** Runs on the analysis thread. Sends one frame at a time to the object finder. */
+    private fun analyzeFrame(image: ImageProxy) {
+        if (!isGuiding || !detectBusy.compareAndSet(false, true)) {
+            image.close()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastDetectAt < DETECT_INTERVAL_MS) {
+            detectBusy.set(false)
+            image.close()
+            return
+        }
+        lastDetectAt = now
+        val media = image.image
+        val detector = objectDetector
+        if (media == null || detector == null) {
+            detectBusy.set(false)
+            image.close()
+            return
+        }
+        val rotation = image.imageInfo.rotationDegrees
+        val uprightW = if (rotation == 90 || rotation == 270) image.height else image.width
+        val uprightH = if (rotation == 90 || rotation == 270) image.width else image.height
+        detector.process(InputImage.fromMediaImage(media, rotation))
+            .addOnSuccessListener { objects -> onObjectsFound(objects, uprightW, uprightH) }
+            .addOnFailureListener { onObjectsFound(emptyList(), uprightW, uprightH) }
+            .addOnCompleteListener {
+                detectBusy.set(false)
+                image.close()
+            }
+    }
+
+    /**
+     * Picks the best object: clear, large and near the middle of the screen.
+     * The result is shown on the overlay and starts the zoom when the aim is inside.
+     */
+    private fun onObjectsFound(objects: List<DetectedObject>, imageW: Int, imageH: Int) {
+        if (!isGuiding) return
+        val view = binding.guideOverlay
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        if (vw <= 1f || vh <= 1f || imageW <= 0 || imageH <= 0) return
+        // The preview fills the screen and shows the middle of the 16:9 frame.
+        val scale = maxOf(vw / imageW, vh / imageH)
+        val offX = (vw - imageW * scale) / 2f
+        val offY = (vh - imageH * scale) / 2f
+        val minSide = DETECT_MIN_SIDE_DP * resources.displayMetrics.density
+        val prev = currentTarget
+        var bestScore = -1f
+        var bestRect: RectF? = null
+        for (obj in objects) {
+            val box = obj.boundingBox
+            val confidence = obj.labels.maxOfOrNull { it.confidence } ?: 0.5f
+            if (confidence < MIN_CONFIDENCE) continue
+            val rect = RectF(
+                (box.left * scale + offX).coerceIn(0f, vw),
+                (box.top * scale + offY).coerceIn(0f, vh),
+                (box.right * scale + offX).coerceIn(0f, vw),
+                (box.bottom * scale + offY).coerceIn(0f, vh),
+            )
+            if (rect.width() < minSide || rect.height() < minSide) continue
+            val areaScore = ((rect.width() * rect.height()) / (vw * vh) * 3f).coerceIn(0f, 1f)
+            val dx = (rect.centerX() - vw / 2f) / (vw / 2f)
+            val dy = (rect.centerY() - vh / 2f) / (vh / 2f)
+            val centerScore = (1f - hypot(dx, dy) / 1.4142f).coerceIn(0f, 1f)
+            var score = confidence * (0.35f + 0.40f * areaScore + 0.25f * centerScore)
+            // Stay on the object we already follow so the guide does not jump around.
+            if (prev != null && overlap(rect, prev) > TRACK_OVERLAP) score *= 1.3f
+            if (score > bestScore) {
+                bestScore = score
+                bestRect = rect
+            }
+        }
+        val now = SystemClock.uptimeMillis()
+        if (bestRect != null) {
+            currentTarget = bestRect
+            targetSeenAt = now
+        } else if (currentTarget != null && now - targetSeenAt > TARGET_LOST_MS) {
+            currentTarget = null
+        }
+        updateGuide()
+    }
+
+    /** Share of the smaller rectangle inside the larger one. */
+    private fun overlap(a: RectF, b: RectF): Float {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        val w = right - left
+        val h = bottom - top
+        if (w <= 0f || h <= 0f) return 0f
+        val inter = w * h
+        val smaller = min(a.width() * a.height(), b.width() * b.height())
+        return if (smaller <= 0f) 0f else inter / smaller
+    }
+
+    /** Draws the target and points the user to it. Starts the zoom when aligned. */
+    private fun updateGuide() {
+        if (!isGuiding) return
+        val view = binding.guideOverlay
+        val target = currentTarget
+        if (target == null) {
+            view.setTarget(null, getString(R.string.hint_find), false)
+            if (phase != Phase.IDLE) resetZoomToStart()
+            return
+        }
+        val cx = view.width / 2f
+        val cy = view.height / 2f
+        // Small inner margin so the guide does not flicker on the rectangle edge.
+        val padX = min(6f * resources.displayMetrics.density, target.width() * 0.15f)
+        val padY = min(6f * resources.displayMetrics.density, target.height() * 0.15f)
+        val aligned = cx >= target.left + padX && cx <= target.right - padX &&
+            cy >= target.top + padY && cy <= target.bottom - padY
+
+        val dx = target.centerX() - cx
+        val dy = target.centerY() - cy
+        val halfW = (target.width() / 2f - padX).coerceAtLeast(0f)
+        val halfH = (target.height() / 2f - padY).coerceAtLeast(0f)
+        val horizontal = when {
+            dx > halfW -> getString(R.string.turn_right)
+            dx < -halfW -> getString(R.string.turn_left)
+            else -> null
+        }
+        val vertical = when {
+            dy < -halfH -> getString(R.string.tilt_up)
+            dy > halfH -> getString(R.string.tilt_down)
+            else -> null
+        }
+        val hint = when {
+            aligned -> getString(R.string.hint_hold)
+            horizontal != null && vertical != null -> getString(R.string.hint_both, vertical, horizontal)
+            horizontal != null -> horizontal
+            vertical != null -> vertical
+            else -> getString(R.string.hint_hold)
+        }
+        view.setTarget(target, hint, aligned)
+
+        when (phase) {
+            Phase.IDLE -> if (aligned) startZoomIn()
+            Phase.ZOOMING -> if (!aligned) resetZoomToStart()
+            Phase.CAPTURING -> if (!aligned) resetZoomToStart()
+        }
+    }
+
     private fun updateButton() {
         val hasPermission = hasCameraPermission()
         val label = when {
@@ -429,84 +616,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.guideButton.isEnabled = if (hasPermission) camera != null || isGuiding else true
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (isGuiding) {
-            accelerometer?.let {
-                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-            }
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        sensorManager.unregisterListener(this)
-    }
-
     override fun onDestroy() {
         cancelZoomAnimation()
         cancelQueuedCapture()
+        objectDetector?.close()
+        objectDetector = null
+        analysisExecutor.shutdown()
         super.onDestroy()
-    }
-
-    override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
-        val alpha = if (hasGravity) 0.15f else 1f
-        for (i in 0 until 3) {
-            gravity[i] += alpha * (event.values[i] - gravity[i])
-        }
-        hasGravity = true
-        if (isGuiding) updateGuide()
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-
-    /**
-     * Turns the gravity vector into a guide offset on the screen.
-     * dirX > 0 points to the right side of the screen, dirY > 0 points down.
-     * The dot shows where the phone points now. The orange rectangle is the
-     * target in the center of the screen.
-     */
-    private fun updateGuide() {
-        val gx = gravity[0] / SensorManager.GRAVITY_EARTH
-        val gz = gravity[2] / SensorManager.GRAVITY_EARTH
-        val dirX = (gx * GUIDE_GAIN).coerceIn(-1f, 1f)
-        val dirY = (-gz * GUIDE_GAIN).coerceIn(-1f, 1f)
-        val aligned = abs(dirX) <= GuideOverlayView.ALIGN_X && abs(dirY) <= GuideOverlayView.ALIGN_Y
-
-        val hint = if (aligned) {
-            getString(R.string.hint_hold)
-        } else {
-            val horizontal = when {
-                dirX > 0f -> getString(R.string.tilt_right)
-                dirX < 0f -> getString(R.string.tilt_left)
-                else -> null
-            }
-            val vertical = when {
-                dirY > 0f -> getString(R.string.look_down)
-                dirY < 0f -> getString(R.string.look_up)
-                else -> null
-            }
-            when {
-                horizontal != null && vertical != null -> getString(R.string.hint_both, vertical, horizontal)
-                horizontal != null -> horizontal
-                vertical != null -> vertical
-                else -> getString(R.string.hint_look)
-            }
-        }
-        binding.guideOverlay.update(dirX, dirY, hint, aligned)
-
-        when (phase) {
-            Phase.IDLE -> if (aligned) startZoomIn()
-            Phase.ZOOMING -> if (!aligned) resetZoomToStart()
-            Phase.CAPTURING -> Unit
-        }
     }
 
     companion object {
         private const val MAX_GUIDE_ZOOM = 4f
         private const val ZOOM_MS = 2500L
         private const val ZOOM_RESET_MS = 300L
-        private const val GUIDE_GAIN = 1.6f
+        private const val DETECT_INTERVAL_MS = 250L
+        private const val MIN_CONFIDENCE = 0.3f
+        private const val DETECT_MIN_SIDE_DP = 40f
+        private const val TRACK_OVERLAP = 0.5f
+        private const val TARGET_LOST_MS = 700L
+
+        @Volatile
+        private var lastDetectAt = 0L
     }
 }
