@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
@@ -16,10 +17,10 @@ import kotlin.math.hypot
  * Draws the aiming guide on top of the camera preview.
  *
  * The orange rectangle is the best picture the app found in the camera view.
- * The dot at the center of the screen shows where the camera points now.
- * One orange line joins the middle of the screen to the middle of the
- * rectangle. Move the phone until the line is short and the dot is inside
- * the rectangle. Then the rectangle gets a soft orange fill.
+ * It stays still on the screen. The dot at the center of the screen shows
+ * where the camera points now. One orange line joins the middle of the screen
+ * to where the found subject is now. Move the phone until the subject comes
+ * to the dot and the line is short. Then the rectangle gets a soft orange fill.
  *
  * The rectangle uses the same pixel coordinates as this view.
  */
@@ -30,6 +31,7 @@ class GuideOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private var target: RectF? = null
+    private var lineEnd: PointF? = null
     private var message = ""
     private var aligned = false
     private var active = false
@@ -69,10 +71,22 @@ class GuideOverlayView @JvmOverloads constructor(
     /**
      * Shows the target rectangle. [rect] is in pixels of this view.
      * Pass null when the app found no picture yet, with a short [messageText].
+     * [lineTarget] is the end of the guide line, in pixels of this view.
      */
-    fun setTarget(rect: RectF?, isAligned: Boolean, messageText: String = "") {
-        if (sameRect(rect, target) && messageText == message && isAligned == aligned) return
+    fun setTarget(
+        rect: RectF?,
+        isAligned: Boolean,
+        messageText: String = "",
+        lineTarget: PointF? = null,
+    ) {
+        val sameEnd = if (lineEnd == null || lineTarget == null) {
+            lineEnd == null && lineTarget == null
+        } else {
+            abs(lineEnd!!.x - lineTarget.x) < 0.5f && abs(lineEnd!!.y - lineTarget.y) < 0.5f
+        }
+        if (sameRect(rect, target) && messageText == message && isAligned == aligned && sameEnd) return
         target = rect?.let { RectF(it) }
+        lineEnd = lineTarget?.let { PointF(it.x, it.y) }
         message = messageText
         aligned = isAligned
         invalidate()
@@ -112,9 +126,10 @@ class GuideOverlayView @JvmOverloads constructor(
             strokePaint.strokeWidth = 5f * d
             canvas.drawRoundRect(t, corner, corner, strokePaint)
 
-            // Line from the aim dot to the middle of the rectangle.
-            val tx = t.centerX()
-            val ty = t.centerY()
+            // Line from the aim dot to the middle of the found subject.
+            // Without a live subject, the line goes to the rectangle middle.
+            val tx = lineEnd?.x ?: t.centerX()
+            val ty = lineEnd?.y ?: t.centerY()
             val dx = tx - cx
             val dy = ty - cy
             val dist = hypot(dx, dy)
@@ -133,7 +148,11 @@ class GuideOverlayView @JvmOverloads constructor(
                     strokePaint,
                 )
                 strokePaint.pathEffect = null
-                // Small orange dot marks the middle of the rectangle.
+                // Small orange dot marks the end of the line.
+                fillPaint.color = GUIDE_ORANGE
+                canvas.drawCircle(tx, ty, 5f * d, fillPaint)
+            } else {
+                // The subject is at the aim dot.
                 fillPaint.color = GUIDE_ORANGE
                 canvas.drawCircle(tx, ty, 5f * d, fillPaint)
             }

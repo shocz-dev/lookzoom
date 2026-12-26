@@ -5,6 +5,7 @@
     <string name="allow_camera">Allow camera</string>
     <string name="camera_error">Could not start the camera.</string>
     <string name="hint_find">Point the camera at a scene</string>
+    <string name="hint_scan">Finding the best picture</string>
     <string name="picture_saved">Picture saved</string>
     <string name="picture_error">Could not save the picture.</string>
     <string name="zoom_05">.5x</string>

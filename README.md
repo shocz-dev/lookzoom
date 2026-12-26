@@ -17,12 +17,12 @@ LookZoom is an Android camera app. It opens the back camera. One button starts a
 - Uses the camera at its best picture quality: 16:9 preview at 1920×1080, photos at the best 16:9 size of the camera, top JPEG quality, and the camera's maximum quality mode.
 - On first use it asks for the camera permission.
 - Tap the round button (**Start guide**):
-  - The app scans the camera view and finds the best picture it can take: a clear subject that is large, has room around it, and often shows a place, plant or other scene. It uses an on-device object finder, so it works offline.
-  - An **orange rectangle** marks that picture. The rectangle stays still on the screen, so it is easy to aim.
-  - A white **dot** with an orange ring marks the center of the screen (where the camera points now). A dashed orange **line** joins the dot to the middle of the rectangle (with a small orange dot there).
-  - Move the phone to make the line short. When the dot reaches the middle of the rectangle, the rectangle gets a soft orange fill. The object in the camera view moves into the rectangle.
+  - The app scans the camera view for about 2.5 seconds and finds the best picture it can take: a clear subject that is large, has room around it, and often shows a place, plant or other scene. It uses an on-device object finder, so it works offline.
+  - An **orange rectangle** marks the best picture. The app sets this one rectangle after the scan and it stays still on the screen, so it is easy to aim. No other rectangle is shown later.
+  - A white **dot** with an orange ring marks the center of the screen (where the camera points now). A dashed orange **line** joins the dot to the middle of the subject in the camera view now (with a small orange dot there).
+  - Move the phone to bring the subject to the center dot and make the line short. When the subject reaches the center dot, the rectangle gets a soft orange fill.
   - Then the camera zooms in from 1× to 4× (or the camera's maximum). The zoom bar highlights the nearest level.
-  - If the dot moves away from the middle of the rectangle, the zoom goes back to 1×.
+  - If the subject moves away from the center dot, the zoom goes back to 1×.
   - At the top zoom the app takes **one picture** and saves it in the phone gallery, in the folder `Pictures/LookZoom`. Then the guide stops.
 - Tap the zoom bar (**.5x 1x 2x 4x 8x**) to set a fixed zoom. Levels the camera does not support are dimmed.
 - Tap the round arrows icon to switch between the back and front camera.
