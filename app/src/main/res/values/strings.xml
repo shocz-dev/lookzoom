@@ -4,7 +4,10 @@
     <string name="stop_guide">Stop guide</string>
     <string name="allow_camera">Allow camera</string>
     <string name="camera_error">Could not start the camera.</string>
-    <string name="hint_center">Straight ahead</string>
+    <string name="hint_look">Move the dot into the rectangle</string>
+    <string name="hint_hold">Hold still</string>
+    <string name="picture_saved">Picture saved</string>
+    <string name="picture_error">Could not save the picture.</string>
     <string name="hint_both">%1$s, %2$s</string>
     <string name="look_up">Look up</string>
     <string name="look_down">Look down</string>
