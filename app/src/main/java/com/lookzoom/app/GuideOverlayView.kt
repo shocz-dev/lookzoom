@@ -15,11 +15,11 @@ import kotlin.math.hypot
 /**
  * Draws the aiming guide on top of the camera preview.
  *
- * The orange rectangle is the best object the app found in the camera view.
+ * The orange rectangle is the best picture the app found in the camera view.
  * The dot at the center of the screen shows where the camera points now.
- * A dashed line leads from the dot to the rectangle. Turn or tilt the phone
- * until the dot is inside the rectangle. Then the rectangle gets a soft
- * orange fill.
+ * One orange line joins the middle of the screen to the middle of the
+ * rectangle. Move the phone until the line is short and the dot is inside
+ * the rectangle. Then the rectangle gets a soft orange fill.
  *
  * The rectangle uses the same pixel coordinates as this view.
  */
@@ -30,7 +30,7 @@ class GuideOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private var target: RectF? = null
-    private var hint = ""
+    private var message = ""
     private var aligned = false
     private var active = false
 
@@ -51,7 +51,7 @@ class GuideOverlayView @JvmOverloads constructor(
         style = Paint.Style.FILL
         color = 0x14FF8A00.toInt()
     }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val messagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
         textSize = 19f * density
@@ -59,7 +59,7 @@ class GuideOverlayView @JvmOverloads constructor(
         setShadowLayer(6f * density, 0f, 2f * density, 0xCC000000.toInt())
     }
 
-    /** Turns the guide (rectangle, dot, line, hint) on or off. The grid stays. */
+    /** Turns the guide (rectangle, dot, line, message) on or off. The grid stays. */
     fun setActive(isActive: Boolean) {
         if (active == isActive) return
         active = isActive
@@ -67,13 +67,13 @@ class GuideOverlayView @JvmOverloads constructor(
     }
 
     /**
-     * Shows the target rectangle and a hint. [rect] is in pixels of this view.
-     * Pass null when the app found no object yet.
+     * Shows the target rectangle. [rect] is in pixels of this view.
+     * Pass null when the app found no picture yet, with a short [messageText].
      */
-    fun setTarget(rect: RectF?, hintText: String, isAligned: Boolean) {
-        if (sameRect(rect, target) && hintText == hint && isAligned == aligned) return
+    fun setTarget(rect: RectF?, isAligned: Boolean, messageText: String = "") {
+        if (sameRect(rect, target) && messageText == message && isAligned == aligned) return
         target = rect?.let { RectF(it) }
-        hint = hintText
+        message = messageText
         aligned = isAligned
         invalidate()
     }
@@ -112,11 +112,11 @@ class GuideOverlayView @JvmOverloads constructor(
             strokePaint.strokeWidth = 5f * d
             canvas.drawRoundRect(t, corner, corner, strokePaint)
 
-            // Dashed line from the aim dot to the nearest point of the rectangle.
-            val nearestX = cx.coerceIn(t.left, t.right)
-            val nearestY = cy.coerceIn(t.top, t.bottom)
-            val dx = nearestX - cx
-            val dy = nearestY - cy
+            // Line from the aim dot to the middle of the rectangle.
+            val tx = t.centerX()
+            val ty = t.centerY()
+            val dx = tx - cx
+            val dy = ty - cy
             val dist = hypot(dx, dy)
             val startGap = markerRadius + 8f * d
             val endGap = 8f * d
@@ -128,25 +128,17 @@ class GuideOverlayView @JvmOverloads constructor(
                 canvas.drawLine(
                     cx + ux * startGap,
                     cy + uy * startGap,
-                    nearestX - ux * endGap,
-                    nearestY - uy * endGap,
+                    tx - ux * endGap,
+                    ty - uy * endGap,
                     strokePaint,
                 )
                 strokePaint.pathEffect = null
+                // Small orange dot marks the middle of the rectangle.
+                fillPaint.color = GUIDE_ORANGE
+                canvas.drawCircle(tx, ty, 5f * d, fillPaint)
             }
-
-            // Hint text above the rectangle, or below when there is no room above.
-            if (hint.isNotEmpty()) {
-                val above = t.top - 24f * d
-                val y = if (above > 40f * d) {
-                    above
-                } else {
-                    (t.bottom + 44f * d).coerceAtMost(height - 16f * d)
-                }
-                canvas.drawText(hint, cx, y, textPaint)
-            }
-        } else if (hint.isNotEmpty()) {
-            canvas.drawText(hint, cx, cy + 64f * d, textPaint)
+        } else if (message.isNotEmpty()) {
+            canvas.drawText(message, cx, cy + 64f * d, messagePaint)
         }
 
         // Aim dot at the center of the screen.
