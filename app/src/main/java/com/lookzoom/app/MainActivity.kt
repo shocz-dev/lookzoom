@@ -1,41 +1,68 @@
 package com.lookzoom.app
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Size
+import android.view.Surface
+import android.view.animation.LinearInterpolator
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import com.lookzoom.app.databinding.ActivityMainBinding
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * Shows the camera. The round button starts a guide that points where to aim
- * the phone (yellow box, dashed line, center crosshair) and zooms the camera
- * in and out. The zoom bar sets a fixed zoom and the icon switches cameras.
+ * Shows the camera. The round button starts a guide with an orange rectangle
+ * in the center. Move the phone until the dot is inside the rectangle. Then
+ * the camera zooms in. At the top zoom the app takes one picture and stops.
+ * The zoom bar sets a fixed zoom and the icon switches cameras.
  */
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
+    private enum class Phase { IDLE, ZOOMING, CAPTURING }
+
     private lateinit var binding: ActivityMainBinding
     private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
     private var isGuiding = false
+    private var phase = Phase.IDLE
     private var lensFacing = CameraSelector.LENS_FACING_BACK
     private var zoomAnimator: ValueAnimator? = null
     private var lastZoom = 1f
     private var highlightedPreset: TextView? = null
     private var presets: List<Pair<TextView, Float>> = emptyList()
+    private val handler = Handler(Looper.getMainLooper())
+    private var queueCapture: Runnable? = null
 
     private val sensorManager by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
     private val accelerometer: Sensor? by lazy { sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }
@@ -84,7 +111,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun onGuideButtonClick() {
         when {
             !hasCameraPermission() -> permissionLauncher.launch(Manifest.permission.CAMERA)
-            isGuiding -> stopGuide()
+            isGuiding -> endGuide()
             else -> startGuide()
         }
     }
@@ -104,8 +131,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun onPresetClick(ratio: Float) {
         val cam = camera ?: return
-        zoomAnimator?.cancel()
-        zoomAnimator = null
+        if (isGuiding) endGuide()
+        cancelZoomAnimation()
         val info = cam.cameraInfo.zoomState.value
         val minZoom = info?.minZoomRatio ?: 1f
         val maxZoom = info?.maxZoomRatio ?: 1f
@@ -117,14 +144,37 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun startCamera() {
         camera = null
+        imageCapture = null
         updateButton()
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
                 val provider = providerFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(binding.previewView.surfaceProvider)
-                }
+                val previewSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        ),
+                    )
+                    .build()
+                val preview = Preview.Builder()
+                    .setResolutionSelector(previewSelector)
+                    .build()
+                    .also {
+                        it.setSurfaceProvider(binding.previewView.surfaceProvider)
+                    }
+                // The photo uses the best 16:9 size the camera has, at top JPEG quality.
+                val photoSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .build()
+                val photo = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setJpegQuality(100)
+                    .setResolutionSelector(photoSelector)
+                    .setTargetRotation(binding.previewView.display?.rotation ?: Surface.ROTATION_0)
+                    .build()
                 provider.unbindAll()
                 val wanted = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                     CameraSelector.DEFAULT_BACK_CAMERA
@@ -136,25 +186,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } else {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
-                camera = try {
-                    provider.bindToLifecycle(this, wanted, preview)
+                try {
+                    camera = provider.bindToLifecycle(this, wanted, preview, photo)
+                    imageCapture = photo
                 } catch (e: Exception) {
                     lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                         CameraSelector.LENS_FACING_FRONT
                     } else {
                         CameraSelector.LENS_FACING_BACK
                     }
-                    provider.bindToLifecycle(this, other, preview)
+                    camera = provider.bindToLifecycle(this, other, preview, photo)
+                    imageCapture = photo
                 }
             } catch (e: Exception) {
                 camera = null
+                imageCapture = null
                 Toast.makeText(this, R.string.camera_error, Toast.LENGTH_LONG).show()
             }
             configureZoomControls()
             val cam = camera
+            cancelZoomAnimation()
+            cancelQueuedCapture()
+            phase = Phase.IDLE
+            lastZoom = 1f
             if (cam != null && isGuiding) {
                 hasGravity = false
-                startZoomLoop(cam)
+                cam.cameraControl.setZoomRatio(1f)
+                highlightZoom(1f)
             } else {
                 highlightZoom(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
             }
@@ -200,22 +258,28 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun startGuide() {
         val cam = camera ?: return
         isGuiding = true
+        phase = Phase.IDLE
         hasGravity = false
         lastZoom = 1f
+        cancelZoomAnimation()
+        cancelQueuedCapture()
+        cam.cameraControl.setZoomRatio(1f)
+        highlightZoom(1f)
         binding.guideOverlay.setActive(true)
-        binding.guideOverlay.update(0f, 0f, getString(R.string.hint_center), true)
+        binding.guideOverlay.update(0f, 0f, getString(R.string.hint_look), false)
         accelerometer?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
-        startZoomLoop(cam)
         updateButton()
     }
 
-    private fun stopGuide() {
+    /** Hides the guide, stops the zoom and resets the zoom to 1x. */
+    private fun endGuide() {
         isGuiding = false
+        phase = Phase.IDLE
         sensorManager.unregisterListener(this)
-        zoomAnimator?.cancel()
-        zoomAnimator = null
+        cancelZoomAnimation()
+        cancelQueuedCapture()
         lastZoom = 1f
         camera?.cameraControl?.setZoomRatio(1f)
         binding.guideOverlay.setActive(false)
@@ -223,30 +287,133 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         updateButton()
     }
 
-    private fun startZoomLoop(cam: Camera) {
-        zoomAnimator?.cancel()
+    private fun cancelZoomAnimation() {
+        val animator = zoomAnimator
+        zoomAnimator = null
+        animator?.cancel()
+    }
+
+    private fun cancelQueuedCapture() {
+        queueCapture?.let { handler.removeCallbacks(it) }
+        queueCapture = null
+    }
+
+    /** Zooms from the current zoom to the top guide zoom, then takes a picture. */
+    private fun startZoomIn() {
+        val cam = camera ?: return
         val info = cam.cameraInfo.zoomState.value
-        val minZoom = info?.minZoomRatio ?: 1f
-        val maxZoom = min(info?.maxZoomRatio ?: 1f, MAX_GUIDE_ZOOM)
-        val lowZoom = maxOf(1f, minZoom)
-        if (maxZoom <= lowZoom + 0.01f) {
-            highlightZoom(lowZoom)
+        val minZoom = maxOf(1f, info?.minZoomRatio ?: 1f)
+        val target = min(info?.maxZoomRatio ?: 1f, MAX_GUIDE_ZOOM)
+        val start = info?.zoomRatio ?: 1f
+        cancelZoomAnimation()
+        cancelQueuedCapture()
+        if (target <= start + 0.01f) {
+            phase = Phase.CAPTURING
+            scheduleCapture(400L)
             return
         }
-        zoomAnimator = ValueAnimator.ofFloat(lowZoom, maxZoom).apply {
-            duration = ZOOM_HALF_CYCLE_MS
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = android.view.animation.LinearInterpolator()
+        phase = Phase.ZOOMING
+        val range = (target - minZoom).coerceAtLeast(0.01f)
+        val fraction = ((target - start) / range).coerceIn(0.3f, 1f)
+        zoomAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = (ZOOM_MS * fraction).toLong()
+            interpolator = LinearInterpolator()
             addUpdateListener { animator ->
                 val zoom = animator.animatedValue as Float
-                if (abs(zoom - lastZoom) < 0.01f) return@addUpdateListener
                 lastZoom = zoom
                 cam.cameraControl.setZoomRatio(zoom)
                 highlightZoom(zoom)
             }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (animation !== zoomAnimator) return
+                    zoomAnimator = null
+                    if (isGuiding && phase == Phase.ZOOMING) {
+                        phase = Phase.CAPTURING
+                        scheduleCapture(350L)
+                    }
+                }
+            })
             start()
         }
+    }
+
+    /** The dot left the rectangle. Stop the zoom in and go back to 1x. */
+    private fun resetZoomToStart() {
+        val cam = camera ?: return
+        cancelZoomAnimation()
+        phase = Phase.IDLE
+        val current = cam.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+        if (current <= 1.01f) {
+            lastZoom = 1f
+            highlightZoom(1f)
+            return
+        }
+        zoomAnimator = ValueAnimator.ofFloat(current, 1f).apply {
+            duration = ZOOM_RESET_MS
+            addUpdateListener { animator ->
+                val zoom = animator.animatedValue as Float
+                lastZoom = zoom
+                cam.cameraControl.setZoomRatio(zoom)
+                highlightZoom(zoom)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (animation === zoomAnimator) zoomAnimator = null
+                }
+            })
+            start()
+        }
+    }
+
+    private fun scheduleCapture(delayMs: Long) {
+        cancelQueuedCapture()
+        val task = Runnable {
+            queueCapture = null
+            if (isGuiding && phase == Phase.CAPTURING) capturePhoto()
+        }
+        queueCapture = task
+        handler.postDelayed(task, delayMs)
+    }
+
+    /** Takes one photo and saves it to the phone gallery. */
+    private fun capturePhoto() {
+        val capture = imageCapture ?: return
+        val name = "LookZoom_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+        val options: ImageCapture.OutputFileOptions =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LookZoom")
+                }
+                ImageCapture.OutputFileOptions.Builder(
+                    contentResolver,
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    values,
+                ).build()
+            } else {
+                val dir = File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "LookZoom")
+                dir.mkdirs()
+                ImageCapture.OutputFileOptions.Builder(File(dir, name)).build()
+            }
+        capture.takePicture(
+            options,
+            ContextCompat.getMainExecutor(this),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    if (!isGuiding) return
+                    Toast.makeText(this@MainActivity, R.string.picture_saved, Toast.LENGTH_LONG).show()
+                    endGuide()
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    if (!isGuiding) return
+                    Toast.makeText(this@MainActivity, R.string.picture_error, Toast.LENGTH_LONG).show()
+                    endGuide()
+                }
+            },
+        )
     }
 
     private fun updateButton() {
@@ -277,7 +444,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onDestroy() {
-        zoomAnimator?.cancel()
+        cancelZoomAnimation()
+        cancelQueuedCapture()
         super.onDestroy()
     }
 
@@ -296,37 +464,49 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /**
      * Turns the gravity vector into a guide offset on the screen.
      * dirX > 0 points to the right side of the screen, dirY > 0 points down.
-     * The box shows the way to move the phone to put it on the crosshair.
+     * The dot shows where the phone points now. The orange rectangle is the
+     * target in the center of the screen.
      */
     private fun updateGuide() {
         val gx = gravity[0] / SensorManager.GRAVITY_EARTH
         val gz = gravity[2] / SensorManager.GRAVITY_EARTH
         val dirX = (gx * GUIDE_GAIN).coerceIn(-1f, 1f)
         val dirY = (-gz * GUIDE_GAIN).coerceIn(-1f, 1f)
+        val aligned = abs(dirX) <= GuideOverlayView.ALIGN_X && abs(dirY) <= GuideOverlayView.ALIGN_Y
 
-        val horizontal = when {
-            dirX > DEAD_ZONE -> getString(R.string.tilt_right)
-            dirX < -DEAD_ZONE -> getString(R.string.tilt_left)
-            else -> null
+        val hint = if (aligned) {
+            getString(R.string.hint_hold)
+        } else {
+            val horizontal = when {
+                dirX > 0f -> getString(R.string.tilt_right)
+                dirX < 0f -> getString(R.string.tilt_left)
+                else -> null
+            }
+            val vertical = when {
+                dirY > 0f -> getString(R.string.look_down)
+                dirY < 0f -> getString(R.string.look_up)
+                else -> null
+            }
+            when {
+                horizontal != null && vertical != null -> getString(R.string.hint_both, vertical, horizontal)
+                horizontal != null -> horizontal
+                vertical != null -> vertical
+                else -> getString(R.string.hint_look)
+            }
         }
-        val vertical = when {
-            dirY > DEAD_ZONE -> getString(R.string.look_down)
-            dirY < -DEAD_ZONE -> getString(R.string.look_up)
-            else -> null
+        binding.guideOverlay.update(dirX, dirY, hint, aligned)
+
+        when (phase) {
+            Phase.IDLE -> if (aligned) startZoomIn()
+            Phase.ZOOMING -> if (!aligned) resetZoomToStart()
+            Phase.CAPTURING -> Unit
         }
-        val hint = when {
-            horizontal != null && vertical != null -> getString(R.string.hint_both, vertical, horizontal)
-            horizontal != null -> horizontal
-            vertical != null -> vertical
-            else -> getString(R.string.hint_center)
-        }
-        binding.guideOverlay.update(dirX, dirY, hint, horizontal == null && vertical == null)
     }
 
     companion object {
         private const val MAX_GUIDE_ZOOM = 4f
-        private const val ZOOM_HALF_CYCLE_MS = 3000L
+        private const val ZOOM_MS = 2500L
+        private const val ZOOM_RESET_MS = 300L
         private const val GUIDE_GAIN = 1.6f
-        private const val DEAD_ZONE = 0.12f
     }
 }
