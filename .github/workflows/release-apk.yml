@@ -26,6 +26,11 @@ jobs:
         with:
           gradle-version: 8.7
 
+      - name: Make the app icon files
+        run: |
+          python3 -m pip install --quiet pillow matplotlib
+          python3 tools/make_icon.py
+
       - name: Build the debug APK
         run: gradle assembleDebug --no-daemon
 

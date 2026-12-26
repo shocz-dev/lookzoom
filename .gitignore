@@ -10,3 +10,5 @@
 .cxx/
 *.apk
 *.aab
+/app/src/main/res/mipmap-*/ic_launcher.png
+/tools/ic_launcher_master.png
