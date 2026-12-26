@@ -18,7 +18,7 @@ LookZoom is an Android camera app. It opens the back camera. One button starts a
 - Tap the round button (**Start guide**):
   - The app scans the camera view for about 2.5 seconds and finds the best picture it can take: a clear subject that is large, has room around it, and often shows a place, plant or other scene. It uses an on-device object finder, so it works offline.
   - An **orange rectangle** marks the best picture. The app sets this one rectangle after the scan and it stays still on the screen, so it is easy to aim. No other rectangle is shown later.
-  - A white **dot** with an orange ring marks the center of the screen (where the camera points now). A dashed orange **line** joins the dot to the middle of the subject in the camera view now (with a small orange dot there).
+  - A white **dot** with an orange ring marks the center of the screen (where the camera points now). A dashed orange **line** joins the dot to the middle of the subject in the camera view now (with a small orange dot there). The small orange dot and the line move with the camera when you turn the phone.
   - Move the phone to bring the subject to the center dot and make the line short. When the subject reaches the center dot, the rectangle gets a soft orange fill.
   - Then the camera zooms in from 1× to 4× (or the camera's maximum). The zoom bar highlights the nearest level.
   - If the subject moves away from the center dot, the zoom goes back to 1×.

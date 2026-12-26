@@ -11,8 +11,8 @@ android {
         applicationId = "com.lookzoom.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
 
         ndk {
             // Real phones use ARM. Leave out the large x86 libraries to keep the download small.
