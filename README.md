@@ -4,8 +4,7 @@
 
 - Open the release page on your phone: https://github.com/shocz-dev/lookzoom/releases/tag/v1.0
 - Download `look-zoom.apk` and open it. Allow install from unknown apps when Android asks.
-- The release page also has a direct link: https://github.com/shocz-dev/lookzoom/releases/download/v1.0/look-zoom.apk
-- Backup link: https://gofile.io/d/IClwZh4L
+- Direct link: https://github.com/shocz-dev/lookzoom/releases/download/v1.0/look-zoom.apk
 
 The APK is a debug build. It is not signed for the Play Store.
 
