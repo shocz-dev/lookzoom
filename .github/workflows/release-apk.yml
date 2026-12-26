@@ -29,7 +29,12 @@ jobs:
       - name: Build the debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Rename the APK
+        run: mv app/build/outputs/apk/debug/app-debug.apk look-zoom.apk
+
       - name: Attach the APK to release v1.0
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload v1.0 app/build/outputs/apk/debug/app-debug.apk --clobber --repo "${{ github.repository }}"
+        run: |
+          gh release delete-asset v1.0 app-debug.apk --yes --repo "${{ github.repository }}" || true
+          gh release upload v1.0 look-zoom.apk --clobber --repo "${{ github.repository }}"

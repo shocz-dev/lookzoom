@@ -3,8 +3,8 @@
 ## Download the app
 
 - Open the release page on your phone: https://github.com/shocz-dev/lookzoom/releases/tag/v1.0
-- Download `app-debug.apk` and open it. Allow install from unknown apps when Android asks.
-- The release page also has a direct link: https://github.com/shocz-dev/lookzoom/releases/download/v1.0/app-debug.apk
+- Download `look-zoom.apk` and open it. Allow install from unknown apps when Android asks.
+- The release page also has a direct link: https://github.com/shocz-dev/lookzoom/releases/download/v1.0/look-zoom.apk
 - Backup link: https://gofile.io/d/IClwZh4L
 
 The APK is a debug build. It is not signed for the Play Store.
@@ -18,9 +18,9 @@ LookZoom is an Android camera app. It opens the back camera. One button starts a
 - On first use it asks for the camera permission.
 - Tap the round button (**Start guide**):
   - The app scans the camera view and finds the best picture it can take: a clear subject that is large, has room around it, and often shows a place, plant or other scene. It uses an on-device object finder, so it works offline.
-  - An **orange rectangle** marks that picture. The rectangle follows it when the phone moves.
+  - An **orange rectangle** marks that picture. The rectangle stays still on the screen, so it is easy to aim.
   - A white **dot** with an orange ring marks the center of the screen (where the camera points now). A dashed orange **line** joins the dot to the middle of the rectangle (with a small orange dot there).
-  - Move the phone to make the line short. When the dot reaches the middle of the rectangle, the rectangle gets a soft orange fill.
+  - Move the phone to make the line short. When the dot reaches the middle of the rectangle, the rectangle gets a soft orange fill. The object in the camera view moves into the rectangle.
   - Then the camera zooms in from 1× to 4× (or the camera's maximum). The zoom bar highlights the nearest level.
   - If the dot moves away from the middle of the rectangle, the zoom goes back to 1×.
   - At the top zoom the app takes **one picture** and saves it in the phone gallery, in the folder `Pictures/LookZoom`. Then the guide stops.
@@ -52,7 +52,7 @@ The guide uses on-device object detection (ML Kit). It picks the best frame from
 ./gradlew assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The release page publishes it as `look-zoom.apk`.
 
 ## Project layout
 
