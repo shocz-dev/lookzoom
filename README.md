@@ -9,22 +9,26 @@
 
 The APK is a debug build. It is not signed for the Play Store.
 
-LookZoom is an Android camera app. It opens the back camera. One button starts a guide that points where to aim the phone and zooms the camera in and out.
+LookZoom is an Android camera app. It opens the back camera. One button starts a guide that points where to look and auto-zooms, then takes a picture.
 
 ## What the app does
 
 - Shows a full-screen camera preview with a 3×3 grid.
+- Uses the camera at its best picture quality: 16:9 preview at 1920×1080, photos at the best 16:9 size of the camera, top JPEG quality, and the camera's maximum quality mode.
 - On first use it asks for the camera permission.
 - Tap the round button (**Start guide**):
-  - A yellow box shows how to move the phone. A dashed yellow line leads to a yellow crosshair in the center.
-  - A hint tells you what to do:
-    - **Look up** / **Look down** – aim the camera higher or lower.
-    - **Tilt left** / **Tilt right** – make the phone level.
-    - **Straight ahead** – the box sits on the crosshair and gets a soft yellow fill.
-  - The camera zooms in and out in a smooth loop between 1× and 4× (or the camera's maximum). The zoom bar highlights the nearest level.
+  - An **orange rectangle** marks the target in the center of the screen. A small crosshair marks the exact middle of it.
+  - An **orange dot** shows where the phone points now. A dashed orange line leads from the dot to the rectangle.
+  - A hint tells you what to move:
+    - **Look up** / **Look down** – aim the camera higher or lower until the dot is inside the rectangle.
+    - **Tilt left** / **Tilt right** – make the phone level until the dot is inside the rectangle.
+    - **Hold still** – the dot is inside the rectangle. The rectangle gets a soft orange fill.
+  - When the dot is inside the rectangle, the camera zooms in from 1× to 4× (or the camera's maximum). The zoom bar highlights the nearest level.
+  - If the dot leaves the rectangle, the zoom goes back to 1×.
+  - At the top zoom the app takes **one picture** and saves it in the phone gallery, in the folder `Pictures/LookZoom`. Then the guide stops.
 - Tap the zoom bar (**.5x 1x 2x 4x 8x**) to set a fixed zoom. Levels the camera does not support are dimmed.
 - Tap the round arrows icon to switch between the back and front camera.
-- Tap **Stop guide** to hide the guide, stop the zoom and reset the zoom to 1×.
+- Tap **Stop guide** to hide the guide and reset the zoom to 1×.
 
 The guide uses the phone's accelerometer. It tells you how to aim the camera. It does not detect objects in the picture.
 
@@ -55,11 +59,12 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 ## Project layout
 
 ```
-app/src/main/java/com/lookzoom/app/MainActivity.kt       Camera preview, guide button, sensors, zoom loop
-app/src/main/java/com/lookzoom/app/GuideOverlayView.kt   Draws the grid, the yellow box, the dashed line and the crosshair
+app/src/main/java/com/lookzoom/app/MainActivity.kt       Camera preview, guide, zoom, photo capture, sensors
+app/src/main/java/com/lookzoom/app/GuideOverlayView.kt   Draws the grid, the orange rectangle, the dot, the dashed line and the hint
 app/src/main/res/layout/activity_main.xml                Screen layout
 ```
 
 ## Permissions
 
-- `CAMERA` – used to show the camera preview and to zoom.
+- `CAMERA` – used to show the camera preview, to zoom and to take the picture.
+- The app saves the picture to the shared gallery. No extra permission is needed on Android 10 or newer. On Android 7–9 the picture is saved in the app's own pictures folder.
